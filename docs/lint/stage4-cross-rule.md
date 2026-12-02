@@ -1,7 +1,7 @@
 # Stage 4: Cross-Rule Analysis
 
 Analyzes relationships between rules within each phase. Rules inside
-`custom_rulesets` entries are also included (CF102, CF103, CF104).
+`custom_rulesets` entries are also included (CF100 to CF104).
 
 ## Category P — Cross-Rule / Ruleset-Level (6 rules)
 
@@ -11,7 +11,7 @@ Analyzes relationships between rules within each phase. Rules inside
 |----------|----------|
 | WARNING | cross_rule |
 
-Triggers when two rules in the same phase have identical expressions (after whitespace normalization).
+Triggers when two rules in the same phase have identical expressions (after whitespace normalization) and the same action. Rules that execute different managed rulesets (`action_parameters.id`) are not duplicates, nor are rate limiting rules whose `ratelimit` settings differ, such as the steps of an escalating ban.
 
 Fix: Remove the duplicate rule, or differentiate the expressions if the rules serve different purposes.
 
@@ -21,7 +21,7 @@ Fix: Remove the duplicate rule, or differentiate the expressions if the rules se
 |----------|----------|
 | WARNING | cross_rule |
 
-Triggers when a rule follows an always-true rule (`expression: "true"`) with a terminating action (`block`, `challenge`, `js_challenge`, `managed_challenge`, `redirect`). The subsequent rule will never execute.
+Triggers when a rule follows an always-true rule (`expression: "true"`) with a terminating action (`block`, `challenge`, `js_challenge`, `managed_challenge`, `redirect`). The subsequent rule will never execute. An always-true rate limiting rule does not make later rules unreachable: its action applies only above its threshold.
 
 ```yaml
 cloudflare:

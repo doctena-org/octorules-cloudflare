@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Removed
 - Python 3.10 support (end of life). Python 3.11 or later is required.
 
+### Fixed
+- **CF100** no longer flags rate limiting rules that share an expression but differ in their `ratelimit` settings, such as the steps of an escalating ban.
+- **CF101** no longer reports the rules after an always-true rate limiting rule as unreachable; a rate limit acts only above its threshold.
+
 ## [0.18.1] - 2026-10-20
 
 ### Fixed

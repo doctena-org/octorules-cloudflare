@@ -1,5 +1,6 @@
 """Tests for cross-rule linter (Category P)."""
 
+import pytest
 from octorules.linter.engine import LintContext, Severity
 from octorules.testing.lint import assert_lint, assert_no_lint
 
@@ -106,6 +107,103 @@ class TestDuplicateExpressions:
         )
         assert_no_lint(ctx, "CF100")
 
+    @staticmethod
+    def _rate_limit(ref, **ratelimit):
+        return {
+            "ref": ref,
+            "expression": 'http.request.uri.path eq "/login"',
+            "action": "block",
+            "ratelimit": {
+                "characteristics": ["ip.src", "cf.colo.id"],
+                "period": 60,
+                "requests_per_period": 10,
+                "mitigation_timeout": 60,
+                **ratelimit,
+            },
+        }
+
+    def _lint_rate_limits(self, *rules):
+        return _lint({"cloudflare.rate_limiting_rules": list(rules)})
+
+    def test_cf100_rate_limit_ladder_not_flagged(self):
+        ctx = self._lint_rate_limits(
+            self._rate_limit("step1", period=300, requests_per_period=3, mitigation_timeout=300),
+            self._rate_limit("step2", period=3600, requests_per_period=6, mitigation_timeout=3600),
+            self._rate_limit(
+                "step3", period=3600, requests_per_period=12, mitigation_timeout=86400
+            ),
+        )
+        assert_no_lint(ctx, "CF100")
+
+    def test_cf100_identical_rate_limits_flagged(self):
+        ctx = self._lint_rate_limits(self._rate_limit("a"), self._rate_limit("b"))
+        assert [r.ref for r in ctx.results if r.rule_id == "CF100"] == ["b"]
+
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [
+            ({"period": 60}, {"period": 600}),
+            ({"requests_per_period": 10}, {"requests_per_period": 20}),
+            ({"mitigation_timeout": 60}, {"mitigation_timeout": 3600}),
+            ({"characteristics": ["ip.src", "cf.colo.id"]}, {"characteristics": ["cf.colo.id"]}),
+            ({}, {"counting_expression": "http.response.code eq 401"}),
+            ({}, {"requests_to_origin": True}),
+        ],
+        ids=["period", "threshold", "ban", "characteristics", "counting", "to-origin"],
+    )
+    def test_cf100_rate_limits_with_different_settings_not_flagged(self, first, second):
+        ctx = self._lint_rate_limits(
+            self._rate_limit("a", **first), self._rate_limit("b", **second)
+        )
+        assert_no_lint(ctx, "CF100")
+
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [
+            (
+                {"counting_expression": "http.response.code eq 401"},
+                {"counting_expression": "http.response.code   eq\n401"},
+            ),
+            ({}, {"counting_expression": ""}),
+            ({}, {"counting_expression": None}),
+            ({}, {"counting_expression": 'http.request.uri.path  eq  "/login"'}),
+            (
+                {"characteristics": ["ip.src", "cf.colo.id"]},
+                {"characteristics": ["cf.colo.id", "ip.src"]},
+            ),
+            ({}, {"requests_to_origin": None}),
+            ({}, {"requests_to_origin": False}),
+        ],
+        ids=[
+            "counting-whitespace",
+            "counting-empty",
+            "counting-null",
+            "counting-is-expression",
+            "order",
+            "null-key",
+            "to-origin-false",
+        ],
+    )
+    def test_cf100_equivalent_rate_limits_flagged(self, first, second):
+        ctx = self._lint_rate_limits(
+            self._rate_limit("a", **first), self._rate_limit("b", **second)
+        )
+        assert_lint(ctx, "CF100")
+
+    def test_cf100_non_string_ratelimit_key_does_not_crash(self):
+        rules = [self._rate_limit("a"), self._rate_limit("b")]
+        for rule in rules:
+            rule["ratelimit"][1] = "x"
+        assert_lint(self._lint_rate_limits(*rules), "CF100")
+
+    def test_cf100_rate_limit_ladder_in_custom_ruleset_not_flagged(self):
+        rules = [
+            self._rate_limit("step1", period=300, mitigation_timeout=300),
+            self._rate_limit("step2", period=3600, mitigation_timeout=3600),
+        ]
+        ctx = _lint({"custom_rulesets": [{"name": "limits", "rules": rules}]})
+        assert_no_lint(ctx, "CF100")
+
 
 class TestUnreachableRules:
     def test_cf101_unreachable_after_block_true(self):
@@ -161,6 +259,43 @@ class TestUnreachableRules:
                 ]
             }
         )
+        assert_lint(ctx, "CF101")
+
+    @staticmethod
+    def _rate_limits():
+        ratelimit = {
+            "characteristics": ["ip.src", "cf.colo.id"],
+            "period": 60,
+            "mitigation_timeout": 600,
+        }
+        return [
+            {
+                "ref": "global-cap",
+                "expression": "true",
+                "action": "block",
+                "ratelimit": {**ratelimit, "requests_per_period": 1000},
+            },
+            {
+                "ref": "login",
+                "expression": 'http.request.uri.path eq "/login"',
+                "action": "block",
+                "ratelimit": {**ratelimit, "requests_per_period": 5},
+            },
+        ]
+
+    def test_cf101_not_triggered_after_always_true_rate_limit(self):
+        # A rate limit acts only above its threshold; below it, later rules run.
+        ctx = _lint({"cloudflare.rate_limiting_rules": self._rate_limits()})
+        assert_no_lint(ctx, "CF101")
+
+    def test_cf101_not_triggered_after_always_true_rate_limit_in_custom_ruleset(self):
+        ctx = _lint({"custom_rulesets": [{"name": "limits", "rules": self._rate_limits()}]})
+        assert_no_lint(ctx, "CF101")
+
+    def test_cf101_triggered_after_always_true_rule_without_ratelimit_block(self):
+        rules = self._rate_limits()
+        rules[0]["ratelimit"] = None
+        ctx = _lint({"cloudflare.rate_limiting_rules": rules})
         assert_lint(ctx, "CF101")
 
 

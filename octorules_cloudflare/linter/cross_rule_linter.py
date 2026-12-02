@@ -89,11 +89,11 @@ def lint_cross_rules(rules_data: dict[str, Any], ctx: LintContext) -> None:
 def _check_duplicate_expressions(phase_name: str, rules: list[dict], ctx: LintContext) -> None:
     """CF100: Detect rules with identical expressions within a phase.
 
-    Rules that share the same expression but have different actions or
-    action_parameters (e.g. managed ruleset deployments with different IDs)
-    are not considered duplicates.
+    Rules that share the same expression are not duplicates when their action,
+    ``action_parameters.id`` (managed ruleset deployments) or ``ratelimit``
+    settings (the steps of an escalating rate limit) differ.
     """
-    seen: dict[tuple[str, str, str], str] = {}  # (expr, action, ap_id) → first ref
+    seen: dict[tuple[str, str, str, str], str] = {}  # (expr, action, ap_id, ratelimit) → ref
     for rule in rules:
         if not isinstance(rule, dict):
             continue
@@ -106,7 +106,7 @@ def _check_duplicate_expressions(phase_name: str, rules: list[dict], ctx: LintCo
         ap_id = str(ap.get("id", "")) if isinstance(ap, dict) else ""
 
         normalized = normalize_expression(expr)
-        key = (normalized, action, ap_id)
+        key = (normalized, action, ap_id, _ratelimit_key(rule.get("ratelimit"), normalized))
         if key in seen:
             ctx.add(
                 LintResult(
@@ -120,6 +120,31 @@ def _check_duplicate_expressions(phase_name: str, rules: list[dict], ctx: LintCo
             )
         else:
             seen[key] = ref
+
+
+def _ratelimit_key(ratelimit: object, expression: str) -> str:
+    """Comparable form of a ``ratelimit`` block; *expression* is normalized.
+
+    Spellings Cloudflare treats alike compare equal: null and omitted keys,
+    ``requests_to_origin: false`` and omitted (cached requests count by default),
+    ``counting_expression`` whitespace, empty or equal to the rule expression
+    (the default), and ``characteristics`` order.
+    """
+    if not isinstance(ratelimit, dict):
+        return ""
+    canon = {k: v for k, v in ratelimit.items() if v is not None}
+    if canon.get("requests_to_origin") is False:
+        del canon["requests_to_origin"]
+    counting = canon.get("counting_expression")
+    if isinstance(counting, str):
+        counting = normalize_expression(counting)
+        if counting and counting != expression:
+            canon["counting_expression"] = counting
+        else:
+            del canon["counting_expression"]
+    if isinstance(canon.get("characteristics"), list):
+        canon["characteristics"] = sorted(canon["characteristics"], key=str)
+    return repr(sorted(canon.items(), key=str))
 
 
 def _check_unreachable_after_terminating(
@@ -154,12 +179,14 @@ def _check_unreachable_after_terminating(
             )
             continue
 
-        # Check if this rule is always-true with a terminating action
+        # Check if this rule is always-true with a terminating action. A rate
+        # limit acts only above its threshold, so later rules still run.
         normalized_expr = normalize_expression(str(expr)).lower()
         if (
             is_always_true(normalized_expr)
             and isinstance(action, str)
             and action in _TERMINATING_ACTIONS
+            and not isinstance(rule.get("ratelimit"), dict)
         ):
             found_always_true_terminating = True
             terminating_ref = ref
