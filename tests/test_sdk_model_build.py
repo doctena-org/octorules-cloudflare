@@ -4,10 +4,16 @@ import os
 import subprocess
 import sys
 
+# From SDK 5.10 the responses are unions of models; every member must be built.
 _PROBE = (
+    "import typing\n"
     "import octorules_cloudflare\n"
     "from cloudflare.types.rulesets import PhaseGetResponse, RulesetGetResponse\n"
-    "print(PhaseGetResponse.__pydantic_complete__, RulesetGetResponse.__pydantic_complete__)\n"
+    "def built(t):\n"
+    "    models = [m for m in typing.get_args(t) or (t,) if hasattr(m, '__pydantic_complete__')]\n"
+    "    assert models\n"
+    "    return all(m.__pydantic_complete__ for m in models)\n"
+    "print(built(PhaseGetResponse), built(RulesetGetResponse))\n"
 )
 
 

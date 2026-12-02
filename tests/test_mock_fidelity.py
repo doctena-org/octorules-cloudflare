@@ -118,9 +118,14 @@ class TestFixturesParseIntoSDKModels:
             "version": "1",
         }
 
-    def test_a_block_rule_fixture_validates(self):
+    @staticmethod
+    def _validate(payload):
+        # A model up to SDK 5.9, a union of models from 5.10.
         from cloudflare.types.rulesets import PhaseGetResponse
 
+        return pydantic.TypeAdapter(PhaseGetResponse).validate_python(payload)
+
+    def test_a_block_rule_fixture_validates(self):
         payload = self._phase_response(
             [
                 {
@@ -135,22 +140,25 @@ class TestFixturesParseIntoSDKModels:
                 }
             ]
         )
-        model = PhaseGetResponse.model_validate(payload)
+        model = self._validate(payload)
         assert model.rules and model.rules[0].action == "block"
 
     def test_missing_a_required_field_is_rejected(self):
         """Proves the check has teeth rather than accepting anything."""
-        from cloudflare.types.rulesets import PhaseGetResponse
-
-        payload = self._phase_response([])
-        del payload["version"]
+        # A rule without its version: from SDK 5.10 every ruleset-level field is optional.
+        rule = {
+            "id": "rule-1",
+            "ref": "rule-1",
+            "last_updated": "2026-08-11T00:00:00Z",
+            "action": "block",
+            "enabled": True,
+            "expression": "ip.src eq 1.2.3.4",
+        }
         with pytest.raises(pydantic.ValidationError):
-            PhaseGetResponse.model_validate(payload)
+            self._validate(self._phase_response([rule]))
 
     def test_mock_output_round_trips_into_the_model(self):
         """What the mock hands the provider is a shape the SDK would accept."""
-        from cloudflare.types.rulesets import PhaseGetResponse
-
         rule = MockRule(
             {
                 "id": "rule-1",
@@ -163,7 +171,7 @@ class TestFixturesParseIntoSDKModels:
             }
         )
         payload = self._phase_response([rule.model_dump(by_alias=True)])
-        model = PhaseGetResponse.model_validate(payload)
+        model = self._validate(payload)
         assert model.rules[0].id == "rule-1"
 
 
